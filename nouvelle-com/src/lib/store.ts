@@ -64,17 +64,8 @@ export const initialEvents: EventItem[] = [
   },
 ];
 
-const globalStore = globalThis as unknown as {
-  ticketsDB?: Map<string, IssuedTicket>;
-  eventsDB?: EventItem[];
-};
-
-if (!globalStore.ticketsDB) {
-  globalStore.ticketsDB = new Map<string, IssuedTicket>();
-}
-if (!globalStore.eventsDB) {
-  globalStore.eventsDB = [...initialEvents];
-}
-
-export const ticketsDB = globalStore.ticketsDB;
-export const eventsDB = globalStore.eventsDB;
+/**
+ * Les données ne sont plus stockées en mémoire : voir `src/lib/db.ts`
+ * (Redis / Vercel KV en production, fichier local en développement).
+ * Ce module ne contient plus que les types et les données d'amorçage.
+ */

@@ -1,0 +1,46 @@
+# --- Dépendances / build ---
+node_modules/
+out/
+.cache/
+dist/
+build/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+
+# --- Sauvegardes Blender ---
+*.blend1
+*.blend2
+
+# --- Binaires lourds (GitHub refuse les fichiers > 100 Mo) ---
+# Outils tiers
+04_Tools/
+# Archives de livraison
+*.zip
+# Modèles 3D (reconstruits par les scripts .py)
+*.blend
+# Vidéos et rendus lourds
+*.mp4
+*.mov
+*.mkv
+# Textures / HDR
+*.exr
+*.hdr
+
+# --- Système ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- Secrets locaux (à créer manuellement sur Vercel) ---
+.env.local
+.env.production.local
+
+# --- Next.js build output ---
+.next/
+
+# --- Ce dépôt contient uniquement l'app nouvelle-com ---
+motion-doniel-driver/
+Projet_Cepici_3D/
+MOTION_DESIGN_DONIEL_DRIVER_SCENARIO.md

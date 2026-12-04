@@ -29,14 +29,22 @@ export default function HomePage() {
   const [issuedTicket, setIssuedTicket] = useState<IssuedTicket | null>(null);
 
   useEffect(() => {
-    const saved = localStorage.getItem("nc_events");
-    if (saved) {
-      const parsed: EventItem[] = JSON.parse(saved);
-      if (parsed.length > 0) {
-        setEvents(parsed);
-        setSelectedEvent(parsed[0]);
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/events", { cache: "no-store" });
+        const data = await res.json();
+        if (Array.isArray(data?.events) && data.events.length > 0) {
+          setEvents(data.events);
+          setSelectedEvent(data.events[0]);
+        }
+      } catch {
+        // En cas d'échec réseau, on garde initialEvents.
       }
-    }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const currentCatObj =

@@ -60,50 +60,31 @@ export default function AdminPage() {
     setScanInput("");
   };
 
-  const handleAddEvent = (e: React.FormEvent) => {
+  const handleAddEvent = async (e: React.FormEvent) => {
     e.preventDefault();
-    const newEvt: EventItem = {
-      id: `evt-${Date.now()}`,
-      title,
-      date,
-      location,
-      posterUrl:
-        posterUrl ||
-        "https://images.unsplash.com/photo-1492684223066-81342ee5ff30?auto=format&fit=crop&w=900&q=80",
-      description,
-      categories: [
-        {
-          id: "STANDARD",
-          name: "Standard",
-          price: Number(priceStandard),
-          description: "Accès zone générale",
-        },
-        {
-          id: "PREMIUM",
-          name: "Premium",
-          price: Number(pricePremium),
-          description: "Placement privilégié + 1 consommation",
-        },
-        {
-          id: "VIP",
-          name: "VIP",
-          price: Number(priceVip),
-          description: "Carré Or, accueil dédié & service table",
-        },
-      ],
-    };
-
-    const existing = JSON.parse(
-      localStorage.getItem("nc_events") || JSON.stringify(initialEvents)
-    );
-    const updated = [newEvt, ...existing];
-    localStorage.setItem("nc_events", JSON.stringify(updated));
-    alert("Événement publié ! Il est maintenant en tête sur votre lien principal.");
-    setTitle("");
-    setDate("");
-    setLocation("");
-    setPosterUrl("");
-    setDescription("");
+    const res = await fetch("/api/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        title,
+        date,
+        location,
+        posterUrl,
+        description,
+        prices: { standard: priceStandard, premium: pricePremium, vip: priceVip },
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.event) {
+      alert("Événement publié ! Il est maintenant en tête sur votre lien principal.");
+      setTitle("");
+      setDate("");
+      setLocation("");
+      setPosterUrl("");
+      setDescription("");
+    } else {
+      alert(data.error || "Erreur lors de la publication de l'événement.");
+    }
   };
 
   if (!authenticated) {

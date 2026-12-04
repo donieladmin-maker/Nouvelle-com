@@ -1,14 +1,29 @@
 import { NextResponse } from "next/server";
-import { ticketsDB } from "@/lib/store";
+import { markTicketUsed } from "@/lib/db";
+import { isAdmin } from "@/lib/auth";
 
 export async function POST(req: Request) {
+  if (!isAdmin()) {
+    return NextResponse.json(
+      { valid: false, reason: "NON AUTORISÉ" },
+      { status: 401 }
+    );
+  }
+
   try {
     const { ticketNumber } = await req.json();
-    const cleanCode = (ticketNumber || "").trim().toUpperCase();
+    const cleanCode = String(ticketNumber || "").trim().toUpperCase();
 
-    const ticket = ticketsDB.get(cleanCode);
+    if (!cleanCode) {
+      return NextResponse.json(
+        { valid: false, reason: "NUMÉRO DE TICKET VIDE" },
+        { status: 400 }
+      );
+    }
 
-    if (!ticket) {
+    const result = await markTicketUsed(cleanCode);
+
+    if (result.status === "not_found") {
       return NextResponse.json(
         {
           valid: false,
@@ -18,27 +33,27 @@ export async function POST(req: Request) {
       );
     }
 
-    if (ticket.status === "USED") {
+    if (result.status === "already_used") {
       return NextResponse.json(
         {
           valid: false,
-          reason: `DÉJÀ SCANNÉ LE ${new Date(ticket.usedAt!).toLocaleString("fr-FR")}`,
-          ticket,
+          reason: `DÉJÀ SCANNÉ LE ${new Date(
+            result.ticket.usedAt || result.ticket.createdAt
+          ).toLocaleString("fr-FR")}`,
+          ticket: result.ticket,
         },
         { status: 409 }
       );
     }
 
-    ticket.status = "USED";
-    ticket.usedAt = new Date().toISOString();
-    ticketsDB.set(cleanCode, ticket);
-
+    const usedTicket = result.ticket;
     return NextResponse.json({
       valid: true,
-      message: `ACCÈS AUTORISÉ — CATÉGORIE ${ticket.category}`,
-      ticket,
+      message: `ACCÈS AUTORISÉ — CATÉGORIE ${usedTicket.category}`,
+      ticket: usedTicket,
     });
-  } catch {
+  } catch (error) {
+    console.error("[POST /api/tickets/verify]", error);
     return NextResponse.json({ error: "Erreur serveur." }, { status: 500 });
   }
 }
