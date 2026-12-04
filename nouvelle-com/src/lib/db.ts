@@ -23,7 +23,12 @@ const globalForDb = globalThis as unknown as {
 };
 
 function databaseUrl(): string | null {
-  const url = process.env.DATABASE_URL || process.env.POSTGRES_URL || "";
+  // Sur Vercel, on préfère le pooler (DATABASE_URL_POOLED) pour une app serverless.
+  const url =
+    process.env.DATABASE_URL_POOLED ||
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    "";
   return url.trim() ? url : null;
 }
 
