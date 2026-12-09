@@ -1,36 +1,36 @@
 import { NextResponse } from "next/server";
 import crypto from "crypto";
 import { IssuedTicket } from "@/lib/store";
-import { createTicket, getEvents, listTickets } from "@/lib/db";
-import { isAdmin } from "@/lib/auth";
+import { createTicket, getApprovedEvents, listTickets } from "@/lib/db";
+import { isAdminServer } from "@/lib/auth";
 
 const CATEGORIES = ["STANDARD", "PREMIUM", "VIP"] as const;
 type Category = (typeof CATEGORIES)[number];
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
     const { eventId, category, buyerName, buyerPhone, paymentMethod } =
-      body ?? {};
+      (await req.json()) ?? {};
 
     if (!buyerName || !buyerPhone || !category) {
       return NextResponse.json(
-        { error: "Veuillez remplir toutes les informations obligatoires." },
+        { error: "Nom, téléphone et catégorie sont obligatoires." },
         { status: 400 }
       );
     }
 
     if (!CATEGORIES.includes(category)) {
-      return NextResponse.json({ error: "Catégorie invalide." }, { status: 400 });
+      return NextResponse.json(
+        { error: "Catégorie de ticket invalide." },
+        { status: 400 }
+      );
     }
 
-    // Prix et infos événement viennent de la base : le client ne peut pas
-    // acheter un VIP au prix d'un Standard.
-    const events = await getEvents();
-    const event = events.find((e) => e.id === eventId);
+    const approvedEvents = await getApprovedEvents();
+    const event = approvedEvents.find((e) => e.id === eventId);
     if (!event) {
       return NextResponse.json(
-        { error: "Événement introuvable ou terminé." },
+        { error: "Événement introuvable ou non validé." },
         { status: 404 }
       );
     }
@@ -38,15 +38,13 @@ export async function POST(req: Request) {
     const ticketCategory = event.categories.find((c) => c.id === category);
     if (!ticketCategory) {
       return NextResponse.json(
-        { error: "Cette catégorie n'est pas disponible pour cet événement." },
+        { error: "Catégorie indisponible pour cet événement." },
         { status: 400 }
       );
     }
 
-    const randomCode = crypto.randomBytes(4).toString("hex").toUpperCase();
-    const ticketNumber = `NC-${new Date().getFullYear()}-${
-      category as Category
-    }-${randomCode}`;
+    const suffix = crypto.randomBytes(4).toString("hex").toUpperCase();
+    const ticketNumber = `NC-${new Date().getFullYear()}-${category as Category}-${suffix}`;
 
     const newTicket: IssuedTicket = {
       ticketNumber,
@@ -75,20 +73,10 @@ export async function POST(req: Request) {
   }
 }
 
-/** Liste des tickets — réservée à l'administration. */
 export async function GET() {
-  if (!isAdmin()) {
+  if (!isAdminServer()) {
     return NextResponse.json({ error: "Non autorisé." }, { status: 401 });
   }
-
-  try {
-    const tickets = await listTickets();
-    return NextResponse.json({ tickets });
-  } catch (error) {
-    console.error("[GET /api/tickets]", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la lecture des tickets." },
-      { status: 500 }
-    );
-  }
+  const tickets = await listTickets();
+  return NextResponse.json({ tickets });
 }
