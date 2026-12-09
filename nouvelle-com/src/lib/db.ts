@@ -1,34 +1,11 @@
 import postgres from "postgres";
-import { EventItem, IssuedTicket, initialEvents } from "./store";
-
-/**
- * Couche de stockage.
- *
- * Production : Neon Postgres via la variable d'environnement DATABASE_URL
- * (injectée automatiquement par l'intégration Vercel ↔ Neon).
- *
- * Développement sans DATABASE_URL : fichier local `.data/db.json`
- * (ignoré par git), pour pouvoir travailler hors ligne.
- */
-
-/* -------------------------------------------------------------------------- */
-/*                                  Connexion                                 */
-/* -------------------------------------------------------------------------- */
+import { EventItem, EventStatus, IssuedTicket, OrganizerUser, initialEvents } from "./store";
 
 type Sql = ReturnType<typeof postgres>;
-
-const globalForDb = globalThis as unknown as {
-  __ncSql?: Sql;
-  __ncSchemaReady?: Promise<void>;
-};
+const globalForDb = globalThis as unknown as { __ncSql?: Sql; __ncSchemaReady?: Promise<void> };
 
 function databaseUrl(): string | null {
-  // Sur Vercel, on préfère le pooler (DATABASE_URL_POOLED) pour une app serverless.
-  const url =
-    process.env.DATABASE_URL_POOLED ||
-    process.env.DATABASE_URL ||
-    process.env.POSTGRES_URL ||
-    "";
+  const url = process.env.DATABASE_URL_POOLED || process.env.DATABASE_URL || process.env.POSTGRES_URL || "";
   return url.trim() ? url : null;
 }
 
@@ -43,114 +20,89 @@ function getSql(): Sql {
       max: 5,
       idle_timeout: 20,
       connect_timeout: 15,
-      // Requis pour le pooler de Neon (PgBouncer en mode transaction).
       prepare: false,
     });
   }
   return globalForDb.__ncSql;
 }
 
-/* -------------------------------------------------------------------------- */
-/*                                   Schéma                                   */
-/* -------------------------------------------------------------------------- */
-
 async function ensureSchema(): Promise<void> {
   if (!globalForDb.__ncSchemaReady) {
     globalForDb.__ncSchemaReady = (async () => {
       const db = getSql();
-
+      await db`
+        create table if not exists organizers (
+          id text primary key,
+          name text not null,
+          email text not null unique,
+          phone text not null default '',
+          password_hash text not null,
+          created_at timestamptz not null default now()
+        )
+      `;
       await db`
         create table if not exists events (
-          id             text primary key,
-          title          text not null,
-          event_date     text not null,
+          id text primary key,
+          title text not null,
+          event_date text not null,
           event_location text not null,
-          poster_url     text not null default '',
-          description    text not null default '',
-          categories     jsonb not null default '[]'::jsonb,
-          created_at     timestamptz not null default now()
+          poster_url text not null default '',
+          description text not null default '',
+          status text not null default 'APPROVED',
+          organizer_id text,
+          organizer_name text,
+          categories jsonb not null default '[]'::jsonb,
+          created_at timestamptz not null default now()
         )
       `;
-
+      await db`
+        alter table events
+          add column if not exists status text not null default 'APPROVED',
+          add column if not exists organizer_id text,
+          add column if not exists organizer_name text
+      `;
       await db`
         create table if not exists tickets (
-          ticket_number  text primary key,
-          event_id       text not null,
-          event_title    text not null,
-          event_date     text not null,
+          ticket_number text primary key,
+          event_id text not null,
+          event_title text not null,
+          event_date text not null,
           event_location text not null,
-          category       text not null,
-          price          integer not null,
-          buyer_name     text not null,
-          buyer_phone    text not null,
+          category text not null,
+          price integer not null,
+          buyer_name text not null,
+          buyer_phone text not null,
           payment_method text not null default '',
-          status         text not null default 'VALID',
-          created_at     timestamptz not null default now(),
-          used_at        timestamptz
+          status text not null default 'VALID',
+          created_at timestamptz not null default now(),
+          used_at timestamptz
         )
       `;
-
+      await db`create index if not exists events_status_idx on events (status)`;
+      await db`create index if not exists events_organizer_idx on events (organizer_id)`;
       await db`create index if not exists tickets_event_idx on tickets (event_id)`;
       await db`create index if not exists tickets_status_idx on tickets (status)`;
-      await db`create index if not exists tickets_created_idx on tickets (created_at desc)`;
 
-      const [row] = await db<{ count: number }[]>`
-        select count(*)::int as count from events
-      `;
-
+      const [row] = await db<{ count: number }[]>`select count(*)::int as count from events`;
       if (row.count === 0) {
         for (const ev of initialEvents) {
           await db`
-            insert into events
-              (id, title, event_date, event_location, poster_url, description, categories)
-            values
-              (${ev.id}, ${ev.title}, ${ev.date}, ${ev.location},
-               ${ev.posterUrl}, ${ev.description}, ${db.json(ev.categories)})
+            insert into events (id, title, event_date, event_location, poster_url, description, status, organizer_id, organizer_name, categories)
+            values (${ev.id}, ${ev.title}, ${ev.date}, ${ev.location}, ${ev.posterUrl}, ${ev.description}, ${ev.status || "APPROVED"}, ${ev.organizerId || null}, ${ev.organizerName || "Nouvelle Com"}, ${db.json(ev.categories)})
             on conflict (id) do nothing
           `;
         }
       }
-    })().catch((error) => {
-      // On autorise une nouvelle tentative au prochain appel.
+    })().catch((err) => {
       globalForDb.__ncSchemaReady = undefined;
-      throw error;
+      throw err;
     });
   }
-
   return globalForDb.__ncSchemaReady;
 }
 
-/* -------------------------------------------------------------------------- */
-/*                                Conversions                                 */
-/* -------------------------------------------------------------------------- */
-
-type EventRow = {
-  id: string;
-  title: string;
-  event_date: string;
-  event_location: string;
-  poster_url: string;
-  description: string;
-  categories: unknown;
-};
-
-type TicketRow = {
-  ticket_number: string;
-  event_id: string;
-  event_title: string;
-  event_date: string;
-  event_location: string;
-  category: string;
-  price: number;
-  buyer_name: string;
-  buyer_phone: string;
-  payment_method: string;
-  status: string;
-  created_at: Date | string;
-  used_at: Date | string | null;
-};
-
-function toEvent(row: EventRow): EventItem {
+function toEvent(row: any): EventItem {
+  const st = (row.status || "APPROVED").toUpperCase() as EventStatus;
   return {
     id: row.id,
     title: row.title,
@@ -158,245 +110,150 @@ function toEvent(row: EventRow): EventItem {
     location: row.event_location,
     posterUrl: row.poster_url,
     description: row.description,
+    status: ["PENDING", "APPROVED", "REJECTED"].includes(st) ? st : "APPROVED",
+    organizerId: row.organizer_id,
+    organizerName: row.organizer_name,
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
     categories: (row.categories as EventItem["categories"]) ?? [],
   };
 }
 
-function toTicket(row: TicketRow): IssuedTicket {
+function toTicket(row: any): IssuedTicket {
   return {
     ticketNumber: row.ticket_number,
     eventId: row.event_id,
     eventTitle: row.event_title,
     eventDate: row.event_date,
     eventLocation: row.event_location,
-    category: row.category as IssuedTicket["category"],
+    category: row.category,
     price: row.price,
     buyerName: row.buyer_name,
     buyerPhone: row.buyer_phone,
     paymentMethod: row.payment_method,
-    status: row.status as IssuedTicket["status"],
+    status: row.status,
     createdAt: new Date(row.created_at).toISOString(),
     usedAt: row.used_at ? new Date(row.used_at).toISOString() : undefined,
   };
 }
 
-/* -------------------------------------------------------------------------- */
-/*                       Repli local (fichier / mémoire)                      */
-/* -------------------------------------------------------------------------- */
+const memory = { events: [...initialEvents], tickets: {} as Record<string, IssuedTicket>, organizers: [] as any[] };
 
-type LocalData = {
-  events: EventItem[];
-  tickets: Record<string, IssuedTicket>;
-};
-
-const memory: LocalData = { events: [...initialEvents], tickets: {} };
-let fileLoaded = false;
-let resolvedFilePath: string | null | undefined;
-
-async function localFilePath(): Promise<string | null> {
-  if (resolvedFilePath !== undefined) return resolvedFilePath;
-  try {
-    const path = await import("path");
-    resolvedFilePath = path.join(process.cwd(), ".data", "db.json");
-  } catch {
-    resolvedFilePath = null;
-  }
-  return resolvedFilePath;
-}
-
-async function loadLocal(): Promise<LocalData> {
-  if (fileLoaded) return memory;
-  fileLoaded = true;
-  try {
-    const fs = await import("fs/promises");
-    const file = await localFilePath();
-    if (!file) return memory;
-    const parsed = JSON.parse(await fs.readFile(file, "utf8")) as Partial<LocalData>;
-    if (Array.isArray(parsed.events) && parsed.events.length > 0) {
-      memory.events = parsed.events;
-    }
-    if (parsed.tickets && typeof parsed.tickets === "object") {
-      memory.tickets = parsed.tickets;
-    }
-  } catch {
-    /* fichier absent : valeurs par défaut */
-  }
-  return memory;
-}
-
-async function saveLocal(): Promise<void> {
-  try {
-    const fs = await import("fs/promises");
-    const path = await import("path");
-    const file = await localFilePath();
-    if (!file) return;
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, JSON.stringify(memory, null, 2), "utf8");
-  } catch {
-    /* lecture seule (Vercel) : on reste en mémoire */
-  }
-}
-
-/* -------------------------------------------------------------------------- */
-/*                                Événements                                  */
-/* -------------------------------------------------------------------------- */
-
-export async function getEvents(): Promise<EventItem[]> {
+export async function findOrganizerByEmail(email: string) {
+  const normalized = email.trim().toLowerCase();
   if (isPersistentStorageConfigured()) {
     await ensureSchema();
-    const db = getSql();
-    const rows = await db<EventRow[]>`
-      select id, title, event_date, event_location, poster_url, description, categories
-      from events
-      order by created_at desc
-    `;
+    const rows = await getSql()`select * from organizers where lower(email) = ${normalized} limit 1`;
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    return { id: r.id, name: r.name, email: r.email, phone: r.phone, passwordHash: r.password_hash, createdAt: new Date(r.created_at).toISOString() };
+  }
+  return memory.organizers.find((o) => o.email.toLowerCase() === normalized) ?? null;
+}
+
+export async function createOrganizer(input: { id: string; name: string; email: string; phone: string; passwordHash: string }): Promise<OrganizerUser> {
+  const user: OrganizerUser = { id: input.id, name: input.name.trim(), email: input.email.trim().toLowerCase(), phone: input.phone.trim(), createdAt: new Date().toISOString() };
+  if (isPersistentStorageConfigured()) {
+    await ensureSchema();
+    await getSql()`insert into organizers (id, name, email, phone, password_hash) values (${user.id}, ${user.name}, ${user.email}, ${user.phone}, ${input.passwordHash})`;
+    return user;
+  }
+  memory.organizers.push({ ...user, passwordHash: input.passwordHash });
+  return user;
+}
+
+export async function getApprovedEvents(): Promise<EventItem[]> {
+  if (isPersistentStorageConfigured()) {
+    await ensureSchema();
+    const rows = await getSql()`select * from events where status = 'APPROVED' order by created_at desc`;
     return rows.map(toEvent);
   }
+  return memory.events.filter((e) => (e.status || "APPROVED") === "APPROVED");
+}
 
-  const data = await loadLocal();
-  return [...data.events];
+export async function getAllEvents(): Promise<EventItem[]> {
+  if (isPersistentStorageConfigured()) {
+    await ensureSchema();
+    const rows = await getSql()`select * from events order by created_at desc`;
+    return rows.map(toEvent);
+  }
+  return [...memory.events];
+}
+
+export async function getEventsByOrganizer(organizerId: string): Promise<EventItem[]> {
+  if (isPersistentStorageConfigured()) {
+    await ensureSchema();
+    const rows = await getSql()`select * from events where organizer_id = ${organizerId} order by created_at desc`;
+    return rows.map(toEvent);
+  }
+  return memory.events.filter((e) => e.organizerId === organizerId);
 }
 
 export async function addEvent(event: EventItem): Promise<void> {
+  const status: EventStatus = event.status || "PENDING";
   if (isPersistentStorageConfigured()) {
     await ensureSchema();
     const db = getSql();
-    await db`
-      insert into events
-        (id, title, event_date, event_location, poster_url, description, categories)
-      values
-        (${event.id}, ${event.title}, ${event.date}, ${event.location},
-         ${event.posterUrl}, ${event.description}, ${db.json(event.categories)})
-    `;
+    await db`insert into events (id, title, event_date, event_location, poster_url, description, status, organizer_id, organizer_name, categories) values (${event.id}, ${event.title}, ${event.date}, ${event.location}, ${event.posterUrl}, ${event.description}, ${status}, ${event.organizerId || null}, ${event.organizerName || null}, ${db.json(event.categories)})`;
     return;
   }
+  memory.events = [{ ...event, status }, ...memory.events];
+}
 
-  const data = await loadLocal();
-  data.events = [event, ...data.events];
-  await saveLocal();
+export async function updateEventStatus(id: string, status: EventStatus): Promise<EventItem | null> {
+  if (isPersistentStorageConfigured()) {
+    await ensureSchema();
+    const rows = await getSql()`update events set status = ${status} where id = ${id} returning *`;
+    return rows.length > 0 ? toEvent(rows[0]) : null;
+  }
+  const idx = memory.events.findIndex((e) => e.id === id);
+  if (idx === -1) return null;
+  memory.events[idx] = { ...memory.events[idx], status };
+  return memory.events[idx];
 }
 
 export async function deleteEvent(id: string): Promise<boolean> {
   if (isPersistentStorageConfigured()) {
     await ensureSchema();
-    const db = getSql();
-    const rows = await db`delete from events where id = ${id} returning id`;
+    const rows = await getSql()`delete from events where id = ${id} returning id`;
     return rows.length > 0;
   }
-
-  const data = await loadLocal();
-  const updated = data.events.filter((e) => e.id !== id);
-  if (updated.length === data.events.length) return false;
-  data.events = updated;
-  await saveLocal();
-  return true;
+  const len = memory.events.length;
+  memory.events = memory.events.filter((e) => e.id !== id);
+  return memory.events.length < len;
 }
-
-/* -------------------------------------------------------------------------- */
-/*                                  Tickets                                   */
-/* -------------------------------------------------------------------------- */
 
 export async function createTicket(ticket: IssuedTicket): Promise<void> {
   if (isPersistentStorageConfigured()) {
     await ensureSchema();
-    const db = getSql();
-    await db`
-      insert into tickets
-        (ticket_number, event_id, event_title, event_date, event_location,
-         category, price, buyer_name, buyer_phone, payment_method, status, created_at)
-      values
-        (${ticket.ticketNumber}, ${ticket.eventId}, ${ticket.eventTitle},
-         ${ticket.eventDate}, ${ticket.eventLocation}, ${ticket.category},
-         ${ticket.price}, ${ticket.buyerName}, ${ticket.buyerPhone},
-         ${ticket.paymentMethod}, ${ticket.status}, ${ticket.createdAt})
-    `;
+    await getSql()`insert into tickets (ticket_number, event_id, event_title, event_date, event_location, category, price, buyer_name, buyer_phone, payment_method, status, created_at) values (${ticket.ticketNumber}, ${ticket.eventId}, ${ticket.eventTitle}, ${ticket.eventDate}, ${ticket.eventLocation}, ${ticket.category}, ${ticket.price}, ${ticket.buyerName}, ${ticket.buyerPhone}, ${ticket.paymentMethod}, ${ticket.status}, ${ticket.createdAt})`;
     return;
   }
-
-  const data = await loadLocal();
-  data.tickets[ticket.ticketNumber] = ticket;
-  await saveLocal();
+  memory.tickets[ticket.ticketNumber] = ticket;
 }
 
-export async function getTicket(
-  ticketNumber: string
-): Promise<IssuedTicket | null> {
+export async function markTicketUsed(ticketNumber: string) {
   if (isPersistentStorageConfigured()) {
     await ensureSchema();
     const db = getSql();
-    const rows = await db<TicketRow[]>`
-      select * from tickets where ticket_number = ${ticketNumber} limit 1
-    `;
-    return rows.length > 0 ? toTicket(rows[0]) : null;
+    const updated = await db`update tickets set status = 'USED', used_at = now() where ticket_number = ${ticketNumber} and status = 'VALID' returning *`;
+    if (updated.length > 0) return { status: "ok" as const, ticket: toTicket(updated[0]) };
+    const existing = await db`select * from tickets where ticket_number = ${ticketNumber} limit 1`;
+    if (existing.length === 0) return { status: "not_found" as const };
+    return { status: "already_used" as const, ticket: toTicket(existing[0]) };
   }
-
-  const data = await loadLocal();
-  return data.tickets[ticketNumber] ?? null;
-}
-
-export type MarkUsedResult =
-  | { status: "ok"; ticket: IssuedTicket }
-  | { status: "already_used"; ticket: IssuedTicket }
-  | { status: "not_found" };
-
-/**
- * Marque un ticket comme utilisé de façon atomique.
- * `update ... where status = 'VALID'` garantit qu'un double scan simultané
- * ne peut pas valider deux fois le même ticket.
- */
-export async function markTicketUsed(
-  ticketNumber: string
-): Promise<MarkUsedResult> {
-  if (isPersistentStorageConfigured()) {
-    await ensureSchema();
-    const db = getSql();
-
-    const updated = await db<TicketRow[]>`
-      update tickets
-         set status = 'USED', used_at = now()
-       where ticket_number = ${ticketNumber}
-         and status = 'VALID'
-      returning *
-    `;
-
-    if (updated.length > 0) {
-      return { status: "ok", ticket: toTicket(updated[0]) };
-    }
-
-    const existing = await db<TicketRow[]>`
-      select * from tickets where ticket_number = ${ticketNumber} limit 1
-    `;
-
-    if (existing.length === 0) return { status: "not_found" };
-    return { status: "already_used", ticket: toTicket(existing[0]) };
-  }
-
-  const data = await loadLocal();
-  const ticket = data.tickets[ticketNumber];
-  if (!ticket) return { status: "not_found" };
-  if (ticket.status === "USED") return { status: "already_used", ticket };
-
-  const used: IssuedTicket = {
-    ...ticket,
-    status: "USED",
-    usedAt: new Date().toISOString(),
-  };
-  data.tickets[ticketNumber] = used;
-  await saveLocal();
-  return { status: "ok", ticket: used };
+  const t = memory.tickets[ticketNumber];
+  if (!t) return { status: "not_found" as const };
+  if (t.status === "USED") return { status: "already_used" as const, ticket: t };
+  const used = { ...t, status: "USED" as const, usedAt: new Date().toISOString() };
+  memory.tickets[ticketNumber] = used;
+  return { status: "ok" as const, ticket: used };
 }
 
 export async function listTickets(): Promise<IssuedTicket[]> {
   if (isPersistentStorageConfigured()) {
     await ensureSchema();
-    const rows = await getSql()<TicketRow[]>`
-      select * from tickets order by created_at desc
-    `;
+    const rows = await getSql()`select * from tickets order by created_at desc`;
     return rows.map(toTicket);
   }
-
-  const data = await loadLocal();
-  return Object.values(data.tickets).sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt)
-  );
+  return Object.values(memory.tickets);
 }
